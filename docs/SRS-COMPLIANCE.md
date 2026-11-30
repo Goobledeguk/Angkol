@@ -11,8 +11,16 @@ exists but a stated detail is missing or manual; **NOT MET** = not implemented;
 authentication/roles, tricycle ride-hailing, fixed DB-backed fares, PUJ/PUV
 tracking, terminals/schedules, driver management, admin configuration, audit
 logging, and the full database schema. The remaining gaps are secondary:
-the **Data Analysis** aggregation feature, a distinct **Developer** role, and
-**login-attempt** auditing.
+the **Data Analysis** aggregation feature, a distinct **Developer** role,
+**login-attempt** auditing, **admin configuration-change** auditing, and a few
+informational nuances (priority-queue exclusivity, PUJ wait precision, stale
+vehicle disclosure in route browsing, external push notifications).
+
+**Scope note (current UI):** the tricycle booking picker offers only *Regular*
+and *Special (pakyaw)*. The Jeepney/PUV card was removed from **Choose ride**;
+the **Routes** tab still exposes scheduled jeepney seat booking ("Hold a seat"
+→ `PUJ review` → `/book-puj`), which the SRS explicitly covers as PUJ/PUV
+service.
 
 ---
 
@@ -28,8 +36,8 @@ the **Data Analysis** aggregation feature, a distinct **Developer** role, and
 | Medium | Vehicle Location / Tracking | MET | `src/services/location.ts` writes `vehicle_locations`; `RouteDiagram` + snapshot show live/stale vehicle positions. |
 | Medium | Terminal Location and Schedule | MET | `terminals` table, Terminals screen, `src/domain/schedule.ts` (`nextDeparture`, `waitLabel`), route `startsAt`/`endsAt`/`interval`. |
 | High | Trip Information | MET | Trip detail screens show distance, duration, driver, fare, timestamps; `trip_records` stores completion data. |
-| High | Data Analysis (peak hours, wait estimates) | **PARTIAL** | `data_analysis` table exists but no code writes or reads it; admin computes *average wait* from live bookings only (`AdminDashboard.web.tsx`). Peak hours / demand heatmap / route utilization / efficiency are **not** computed. |
-| High | Waiting Time Estimation | MET | `nextDeparture` / `waitLabel` for PUJ/PUV; passenger ETA from vehicle distance (`PassengerApp.tsx`); admin average wait. |
+| High | Data Analysis (peak hours, wait estimates) | **PARTIAL** | `data_analysis` table exists but no code writes or reads it. Admin computes a live *Trips by hour* chart and *Average wait* from `bookings` (`AdminDashboard.web.tsx`); peak hours are only implied by the chart. Demand heatmap, route utilization, and operational efficiency are **not** computed or displayed. |
+| High | Waiting Time Estimation | **PARTIAL** | `nextDeparture` / `waitLabel` / `minutesUntil` for PUJ/PUV use the route's fixed interval, not the tracked vehicle's live ETA; tricycle ETA comes from distance (`PassengerApp.tsx`); admin shows average wait. |
 | High | Priority Queue (nearest available driver) | PARTIAL | Requests are broadcast to all available tricycle drivers and sorted nearest-first in `DriverApp.tsx` (`awayKm` sort). There is no exclusive auto-assign to the single nearest driver; first to accept wins (`transition_booking`). Documented as intentional in `docs/SUMMARY.md` §Data flow. |
 
 ---
@@ -68,18 +76,18 @@ the **Data Analysis** aggregation feature, a distinct **Developer** role, and
 | 9 | Create unique ride request record | MET | `bookings.booking_id uuid default gen_random_uuid()`. |
 | 10 | Identify drivers whose status is Available | MET | `drivers.availability_status`, `is_approved_driver()`; request list filters `data.user.available`. |
 | 11 | Find nearest available Tricycle driver | PARTIAL | Nearest-first sort for drivers; no single-driver auto-dispatch. First accept wins. |
-| 12 | Driver refuses → automatically find another nearest driver | MET | `release_booking()` resets to `Requested`, clears driver, notifies passenger, re-enters pool. |
+| 12 | Driver refuses → automatically find another nearest driver | MET | `release_booking()` resets to `Requested`, clears driver, notifies passenger, re-enters pool. Reassignment is nearest-first broadcast, not an exclusive offer to one driver. |
 | 13 | Notify passenger when driver accepts | MET | `notify_booking_change()` trigger on `bookings`. |
 | 14 | Display fare after pickup and destination | MET | `quote_fare()` / `calculated_fixed_fare`. |
 | 15 | Driver updates status to Arrived | MET | `transition_booking()` + `DriverApp.tsx`. |
 | 16 | Driver marks ride Completed | MET | `transition_booking()` → Completed; `trip_records` upsert. |
 | 17 | Store completed ride info | MET | `bookings` + `trip_records` (passenger, driver, pickup/dropoff, fare, timestamps). |
-| 18 | Search PUJ/PUV routes by route or destination | PARTIAL | `PassengerRoutesScreen` searches route name + stop names (stops act as destinations). Recent-destination shortcuts exist on Home (`passengerScreens.tsx`), but the route list does not filter by a chosen destination. |
-| 19 | Estimate waiting time before PUJ/PUV arrives | MET | `nextDeparture` / `waitLabel` / `minutesUntil`. |
+| 18 | Search PUJ/PUV routes by route or destination | MET | `PassengerRoutesScreen` searches route name + stop names; stops act as destination information. Recent-destination shortcuts also exist on Home (`passengerScreens.tsx`). |
+| 19 | Estimate waiting time before PUJ/PUV arrives | PARTIAL | `nextDeparture` / `waitLabel` / `minutesUntil` derive from the route interval and operating window, not from the live unit's position/ETA. |
 | 20 | Determine path of nearest PUJ/PUV route; passengers navigate and wait | PARTIAL | Route polyline and live vehicles are shown, but there is no turn-by-turn navigation and route choice is manual, not auto-nearest. |
 | 21 | Display configured PUJ route stops and route info | MET | Route detail screens read `routes.stops`. |
 | 22 | Display latest available vehicle location | MET | Realtime `vehicle_locations` / vehicle `current_lat/lng`. |
-| 23 | Indicate when location is unavailable/stale | MET | `stale` flag (GPS older than ~2 min) in snapshot + admin "Location alerts". |
+| 23 | Indicate when location is unavailable/stale | PARTIAL | Active-trip screens show "GPS last seen …" and admin shows location alerts; the Routes list silently drops stale units instead of flagging them as unavailable. |
 | 24 | Drivers change availability | MET | `/availability` action; `DriverApp.tsx` toggle. |
 | 25 | Detect current vehicle location | MET | `src/services/location.ts` GPS watch. |
 | 26 | Admin add/modify/deactivate PUJ routes | MET | Admin `Routes & fares` → `/configure` (`type:"route"`) + `type:"toggle"`. |
@@ -149,7 +157,8 @@ Ordered by how directly the SRS names them.
    Add a scheduled aggregation (SQL function or `pg_cron`) that fills
    `data_analysis` from `bookings`/`trip_records` — peak hours, demand heatmap,
    route utilization, operational efficiency — and render it on an admin
-   "Analytics" panel. Today only an average-wait metric is computed live.
+   "Analytics" panel. Today only a trips-by-hour chart and an average-wait
+   metric are computed live.
 
 2. **Developer role (SRS 2.1 / 5.2).**
    Roles today are Passenger, Tricycle driver, PUJ/PUV driver, Administrator,
@@ -179,6 +188,30 @@ Ordered by how directly the SRS names them.
    Availability target and backup policy are deployment concerns. Document the
    Supabase plan's backup/retention and a target availability figure.
 
+8. **Administrative-change auditing (SRS 6.1 Audit_Logs).**
+   `audit_logs` is written for booking and user/role changes only. Admin edits
+   to `routes`, `terminals`, `fare_matrices`, `terminal_schedules`, and report
+   status are not audited, although the SRS says audit logs record
+   "administrative changes" and "critical security transactions".
+
+9. **Stale-vehicle disclosure in route browsing (SRS 4.1.3 #23).**
+   The Routes screen filters stale units out of `runningOn()`, so a passenger
+   cannot tell that a jeepney is on the route but has not reported recently.
+   Active-trip and admin screens already show `GPS last seen …`; mirror that
+   in the route list.
+
+10. **External notification service (SRS 2.1 / 2.6).**
+    Notifications are in-app rows over Supabase realtime. There is no push
+    delivery (e.g. Expo Push / FCM), so a passenger is not alerted while the
+    app is backgrounded. The SRS treats push as a dependency ("may integrate"),
+    so this is an enhancement rather than a hard defect.
+
+11. **Trip-information completeness (SRS 4.1.1).**
+    Trip details show distance, travel duration, driver, plate, fare, and
+    timestamps, but not the passenger's actual **wait time** (time from request
+    to driver arrival). Waiting metrics exist only in the admin average; add a
+    per-trip wait value if "all trip information" is read literally.
+
 ---
 
 ## 7. How this was verified
@@ -186,6 +219,10 @@ Ordered by how directly the SRS names them.
 - Static trace of every SRS feature to `src/` screens/services and `supabase/`
   migrations (see also `docs/FILE_DATABASE_MAP.md`).
 - `npx tsc --noEmit`, `npx expo lint`, `npx expo-doctor` (20/20), and the Jest
-  suite (602 tests) pass.
+  suite (603 tests) pass.
+- Re-checked after the recent UI changes: Jeepney/PUV removed from the
+  **Choose ride** picker (Regular/Special tricycle only), jeepney seat booking
+  retained on **Routes**, corrected Obrero coordinates in migration/seeds/
+  fixtures, and admin schedule overflow fix.
 - Live Supabase/Mapbox behavior was **not** exercised here because `.env` holds
   placeholder credentials; DB/RLS claims were verified by reading the migrations.

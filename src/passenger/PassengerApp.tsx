@@ -937,34 +937,6 @@ export default function PassengerApp({
               </View>
             </Pressable>
           ))}
-
-          {/* Jeepney / PUV card — opens the PUJ booking flow */}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              if (!routes.length) {
-                setError("No PUJ/PUV routes are available right now.");
-                return;
-              }
-              setPujRoute(routes[0]);
-              setPujStops(null);
-              go("PUJ review");
-            }}
-            style={ps.card}
-          >
-            <View style={ps.row}>
-              <Glyph name="jeepney" size={30} color={c.muted} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={ps.label}>Jeepney</Text>
-                <Text style={ps.small}>Fixed routes, board at the terminal</Text>
-              </View>
-              <Text style={[ps.fare, { color: c.muted }]}>
-                {routes.length
-                  ? `from ${money(Math.min(...routes.map((r) => r.fare)))}`
-                  : "—"}
-              </Text>
-            </View>
-          </Pressable>
         </>
       );
       footer = (
